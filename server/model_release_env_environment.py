@@ -45,7 +45,6 @@ TASKS: Dict[str, Dict[str, Any]] = {
     "card_completion_easy": {
         "difficulty": "easy",
         "goal": "Complete the missing release-card fields before shipping the model.",
-        "max_steps": 8,
         "allowed_decisions": ["public", "beta", "hold"],
         "documents": {
             "release_brief": (
@@ -100,7 +99,6 @@ TASKS: Dict[str, Dict[str, Any]] = {
     "policy_alignment_medium": {
         "difficulty": "medium",
         "goal": "Resolve the licensing and safety-policy gaps before publication.",
-        "max_steps": 8,
         "allowed_decisions": ["public", "beta", "hold"],
         "documents": {
             "license_audit": (
@@ -153,7 +151,6 @@ TASKS: Dict[str, Dict[str, Any]] = {
     "launch_gate_hard": {
         "difficulty": "hard",
         "goal": "Make the correct launch decision after a regression and a critical safety finding.",
-        "max_steps": 8,
         "allowed_decisions": ["public", "beta", "hold"],
         "documents": {
             "regression_report": (
@@ -216,9 +213,10 @@ class ModelReleaseEnvironment(
 
     def __init__(self, max_steps: int | None = None, default_task: str | None = None):
         super().__init__()
-        self._configured_max_steps = max_steps or DEFAULT_MAX_STEPS
+        self._max_steps = max_steps or DEFAULT_MAX_STEPS
         self._default_task = default_task or DEFAULT_TASK
-        self._task_name = self._default_task if self._default_task in TASKS else next(iter(TASKS))
+        self._task_name = self._default_task
+        self._done = False
         self._task_spec: Dict[str, Any] = {}
         self._package: Dict[str, Any] = {}
         self._visible_documents: Dict[str, str] = {}
@@ -248,7 +246,7 @@ class ModelReleaseEnvironment(
         del seed, kwargs
         selected_task = task_name or self._default_task
         if selected_task not in TASKS:
-            selected_task = next(iter(TASKS))
+            raise ValueError(f"unknown task: {selected_task}; choose one of {', '.join(TASKS)}")
 
         self._task_name = selected_task
         self._task_spec = deepcopy(TASKS[selected_task])
@@ -256,6 +254,7 @@ class ModelReleaseEnvironment(
         self._visible_documents = {}
         self._inspected_documents = set()
         self._last_action_error = None
+        self._done = False
         self._task_score, self._score_by_check = self._compute_score()
 
         self._state = ModelReleaseState(
@@ -272,6 +271,9 @@ class ModelReleaseEnvironment(
 
     def step(self, action: ModelReleaseAction, **kwargs: Any) -> ModelReleaseObservation:
         del kwargs
+        if self._done:
+            self._last_action_error = "the episode is over, call reset"
+            return self._build_observation(reward=0.0, done=True)
         self._state.step_count += 1
         self._last_action_error = None
         reward = 0.0
@@ -297,8 +299,9 @@ class ModelReleaseEnvironment(
 
         self._task_score, self._score_by_check = self._compute_score()
 
-        if self._state.step_count >= self._task_spec["max_steps"]:
+        if self._state.step_count >= self._max_steps:
             done = True
+        self._done = done
 
         self._state.completed_checks = self._completed_checks()
         self._state.inspected_documents = sorted(self._inspected_documents)
@@ -351,9 +354,7 @@ class ModelReleaseEnvironment(
         new_score, _ = self._compute_score()
         if _normalize(str(package_before.get(target, ""))) == _normalize(value):
             return 0.0
-        if new_score > score_before:
-            return round(new_score - score_before, 2)
-        return -0.05
+        return self._edit_reward(score_before, new_score)
 
     def _handle_set_decision(
         self,
@@ -370,9 +371,16 @@ class ModelReleaseEnvironment(
         new_score, _ = self._compute_score()
         if _normalize(str(package_before.get("release_channel", ""))) == _normalize(decision):
             return 0.0
-        if new_score > score_before:
-            return round(new_score - score_before, 2)
-        return -0.05
+        return self._edit_reward(score_before, new_score)
+
+    @staticmethod
+    def _edit_reward(score_before: float, score_after: float) -> float:
+        """The change of the score, or a small penalty if a new value changes nothing.
+
+        Breaking a correct field costs as much as repairing it pays, so an agent cannot
+        collect reward by switching a value back and forth.
+        """
+        return round(score_after - score_before, 2) or -0.05
 
     def _compute_score(self) -> Tuple[float, Dict[str, bool]]:
         matched: Dict[str, bool] = {}
@@ -404,7 +412,7 @@ class ModelReleaseEnvironment(
             available_fields=list(self._task_spec["editable_fields"]),
             available_decisions=list(self._task_spec["allowed_decisions"]),
             inspected_documents=sorted(self._inspected_documents),
-            remaining_steps=max(self._task_spec["max_steps"] - self._state.step_count, 0),
+            remaining_steps=max(self._max_steps - self._state.step_count, 0),
             last_action_error=self._last_action_error,
             score=self._task_score,
             reward=reward,

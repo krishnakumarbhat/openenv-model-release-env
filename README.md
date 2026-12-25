@@ -14,7 +14,7 @@ tags:
 
 Model Release Env is an OpenEnv environment for release-readiness decisions around LLM launches. The agent acts like a release engineer reviewing structured evidence, updating a release package, and making the correct launch decision under tight operational constraints.
 
-The current offline heuristic smoke baseline scores `1.00` on all three tasks, for an average score of `1.00`.
+Without a token, `inference.py` plays scripted correct answers and reaches `1.00` on all three tasks. This only shows that the tasks can be solved; it is not the score of a model. No model score has been published for this environment yet.
 
 The environment now exposes `critical_gaps` in each observation so an agent can see which launch checks are still failing without reverse-engineering the full checklist.
 
@@ -50,8 +50,9 @@ The score is a weighted checklist in `[0, 1]`.
 
 - First-time document inspection gives a small positive reward.
 - Editing a field that satisfies a previously unsatisfied checklist item gives positive reward equal to the score gain.
-- Invalid or non-improving edits incur a small penalty.
-- `submit` returns the final normalized score.
+- Breaking a satisfied item costs exactly what it paid, so switching a value back and forth earns nothing.
+- Invalid edits, and edits that change nothing in the score, incur a small penalty.
+- `submit` returns the final normalized score. After the end of an episode every step returns `0`.
 
 This gives dense partial credit while keeping grading fully programmatic.
 
@@ -98,7 +99,12 @@ Relevant variables:
 - `LOCAL_IMAGE_NAME` defaults to `model-release-env:latest`
 - `ENV_BASE_URL` can be used instead of Docker for a running server
 
-If `HF_TOKEN` is missing, `inference.py` uses a deterministic heuristic fallback so the project can still be smoke-tested offline.
+If `HF_TOKEN` is missing, `inference.py` plays the scripted answers so the project can still be smoke-tested offline. If a model is used and its reply cannot be read, the step is lost; the scripted answer never replaces it.
+
+## Known limits
+
+- The three tasks are fixed, so a trained agent can memorize them. Use them as a test, not as a training set.
+- Text fields are checked by keywords. "No latency regression, no throughput regression" passes the check for `known_regressions`.
 
 On machines with a polluted user-site Python installation, prefix local runs with `env -u PYTHONPATH` to prevent incompatible global packages from overriding the repo environment.
 
@@ -122,6 +128,13 @@ git clone https://huggingface.co/spaces/krishnah27/openenv-model-release-env
 ```
 
 If you need authenticated push access from another machine, use the same clone URL and provide a Hugging Face write token as the git password when prompted.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
 
 ## Submission
 

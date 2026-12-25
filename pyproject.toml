@@ -39,4 +39,4 @@ model_release_env = ["openenv.yaml", "README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q --import-mode=importlib --rootdir=tests --confcutdir=tests"

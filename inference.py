@@ -231,6 +231,23 @@ def _model_action(
     return ModelReleaseAction(**_extract_json_block(content))
 
 
+def _next_action(
+    llm: Optional[OpenAI], task_name: str, observation: Any, step_index: int
+) -> ModelReleaseAction:
+    """The scripted answer without a model, otherwise only what the model says.
+
+    A reply that cannot be used costs the model a step. It must never be replaced by the
+    scripted answer, because then the model gets points for the answer key.
+    """
+    if llm is None:
+        return _heuristic_action(task_name, step_index)
+    try:
+        return _model_action(llm, task_name, observation)
+    except Exception as exc:
+        _stderr(f"unusable model reply in {task_name}: {_redact_message(str(exc))}")
+        return ModelReleaseAction(action_type="inspect", target="unusable-reply")
+
+
 async def _create_env() -> ModelReleaseEnv:
     if ENV_BASE_URL:
         return ModelReleaseEnv(base_url=ENV_BASE_URL)
@@ -243,16 +260,7 @@ async def _run_task(env: ModelReleaseEnv, task_name: str, llm: Optional[OpenAI])
     step_index = 0
 
     while not result.done and step_index < MAX_STEPS:
-        try:
-            if llm is None:
-                action = _heuristic_action(task_name, step_index)
-            else:
-                action = _model_action(llm, task_name, result.observation)
-        except Exception as exc:
-            _stderr(
-                f"planner fallback for {task_name}: {_redact_message(str(exc))}"
-            )
-            action = _heuristic_action(task_name, step_index)
+        action = _next_action(llm, task_name, result.observation, step_index)
 
         result = await env.step(action)
         error = result.observation.last_action_error or "null"
@@ -271,6 +279,8 @@ async def _run_task(env: ModelReleaseEnv, task_name: str, llm: Optional[OpenAI])
 
 async def main() -> int:
     llm = _llm_client()
+    if llm is None:
+        _stderr("no HF_TOKEN: scripted answers are used, the score says nothing about a model")
     env = await _create_env()
     scores: List[float] = []
 
